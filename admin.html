@@ -3,12 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>إدارة الطلبات - مخزن القافلة</title>
+<title>إدارة المشتريات - مخزن القافلة</title>
 <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&display=swap" rel="stylesheet">
 <style>
 body{font-family:'Cairo',sans-serif;background:#0f172a;color:#f8fafc;padding:20px;max-width:1200px;margin:auto}
 h1{color:#38bdf8;text-align:center;margin-bottom:20px}
 .box{background:#1e293b;border:1px solid #334155;border-radius:16px;padding:20px;margin-bottom:20px}
+input{width:100%;padding:12px;border:2px solid #334155;border-radius:12px;background:#0f172a;color:#f8fafc;font:inherit;box-sizing:border-box}
 button{padding:8px 13px;border:0;border-radius:10px;font:inherit;font-weight:700;cursor:pointer;color:#fff;transition:.2s}
 button:disabled{opacity:.5;cursor:not-allowed}
 .ok{background:#10b981}.ok:hover{background:#059669}
@@ -32,17 +33,16 @@ a{color:#38bdf8;text-decoration:none}
 </style>
 </head>
 <body>
-<h1>📋 إدارة الطلبات والمشتريات - مخزن القافلة</h1>
+<h1>🛒 إدارة المشتريات - مخزن القافلة</h1>
 
-<div id="app">
+<div class="box" id="login" style="max-width:450px;margin:40px auto">
+  <input type="password" id="pass" placeholder="أدخل كلمة مرور أدمن المشتريات..." onkeypress="if(event.key==='Enter')login()">
+  <button class="pri" style="margin-top:12px;width:100%" onclick="login()">تسجيل الدخول</button>
+  <div id="err" style="color:#ef4444;margin-top:10px;text-align:center;font-weight:600"></div>
+</div>
+
+<div id="app" style="display:none">
   <div class="box filters">
-    <label>الحالة:
-      <select id="statusFilter" onchange="render()">
-        <option value="ALL">الكل</option>
-        <option value="NEED_PURCHASE">المطلوب شراؤه 🛒</option>
-        <option value="REJECTED">المرفوض ❌</option>
-      </select>
-    </label>
     <label>اليوم / الجهة:
       <select id="dayFilter" onchange="render()">
         <option value="الكل">كل الأيام والجهات</option>
@@ -55,10 +55,11 @@ a{color:#38bdf8;text-decoration:none}
     </label>
     <div style="margin-right:auto;display:flex;gap:8px">
       <button class="pri" onclick="load()">🔄 تحديث</button>
+      <button class="danger" onclick="logout()" title="تسجيل الخروج">خروج</button>
     </div>
   </div>
 
-  <div id="summary" style="margin:0 0 12px;color:#94a3b8;font-weight:600">⏳ جاري تحميل الطلبات...</div>
+  <div id="summary" style="margin:0 0 12px;color:#94a3b8;font-weight:600">⏳ جاري تحميل المشتريات...</div>
 
   <div class="wrap">
     <table>
@@ -94,11 +95,12 @@ const BASE_DAYS = (typeof KAFELA_CONFIG !== 'undefined' && KAFELA_CONFIG.daysAnd
 const BASE_CATS = (typeof KAFELA_CONFIG !== 'undefined' && KAFELA_CONFIG.defaultCategories)
   || ['اكل', 'اكل الاطفال', 'اكل اطفال', 'اكل خدام', 'مكرونة', 'بلاستيكات', 'العاب', 'ديكور', 'شنطه الانبا ابرام', 'ملابس عروض', 'هدوم عروض', 'هدايا', 'عمل فني', 'عمل خدمي'];
 
-let rows = [];
+const SESSION_KEYS = ['kafela_purchase_admin_pass', 'kafela_admin_pass', 'adminPass'];
+
+let token = '', rows = [];
 const esc = t => String(t ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const errMsg = r => r && (r.error || (r.status === 'error' ? (r.message || 'خطأ في السيرفر') : ''));
 
-// استخراج اليوم أو الجهة واسم الطالب من الصيغة: [اليوم الأول] الاسم
 function parseRequester(raw) {
   const str = String(raw ?? '').trim();
   const match = str.match(/^\[([^\]]+)\]\s*(.*)$/);
@@ -106,35 +108,71 @@ function parseRequester(raw) {
   return { day: 'غير محدد', name: str || '-' };
 }
 
-// توحيد الحالات
 function normalizeStatus(r) {
   const s = String(r.status || '').trim().toUpperCase();
   const needed = parseFloat(r.purchase_qty_needed) || 0;
   if (s === 'REJECTED' || s === 'CANCELLED') return 'REJECTED';
-  if (s === 'PO_CONFIRMED' || s === 'FULFILLED' || (s !== 'PENDING_APPROVAL' && needed <= 0)) return 'COMPLETED';
+  if (s === 'PO_CONFIRMED' || needed <= 0) return 'COMPLETED';
   return 'NEED_PURCHASE';
 }
 
 function getStatusBadge(r) {
   const st = normalizeStatus(r);
-  if (st === 'REJECTED') return '<span class="badge st-rej">المرفوض ❌</span>';
-  if (st === 'COMPLETED') return '<span class="badge st-done">تم الصرف / الشراء ✅</span>';
-  return '<span class="badge st-wait">المطلوب شراؤه 🛒</span>';
+  if (st === 'REJECTED') return '<span class="badge st-rej">مرفوض ❌</span>';
+  if (st === 'COMPLETED') return '<span class="badge st-done">تم الشراء ✅</span>';
+  return '<span class="badge st-wait">مطلوب شراؤه 🛒</span>';
 }
 
-async function fetchRows() {
-  return (await fetch(ordersURL + '?action=track')).json();
+// جلب الأصناف التي تحتاج شراء فقط (purchase_qty_needed > 0)
+async function fetchRows(pass) {
+  const url = ordersURL + '?action=purchasesOnly&pass=' + encodeURIComponent(pass);
+  return (await fetch(url)).json();
+}
+
+async function login(savedPass) {
+  const p = savedPass !== undefined ? savedPass : document.getElementById('pass').value;
+  const err = document.getElementById('err');
+  err.innerText = '';
+  if (!ordersURL.startsWith('http')) { err.innerText = '⚠️ لم يتم وضع رابط السكربت في الصفحة'; return; }
+  if (!p) { err.innerText = '⚠️ أدخل كلمة المرور أولاً'; return; }
+  try {
+    const data = await fetchRows(p);
+    if (errMsg(data)) {
+      SESSION_KEYS.forEach(k => sessionStorage.removeItem(k));
+      err.innerText = '❌ ' + errMsg(data);
+      return;
+    }
+    token = p;
+    SESSION_KEYS.forEach(k => sessionStorage.setItem(k, p));
+    rows = (Array.isArray(data) ? data.slice().reverse() : [])
+      .filter(r => (parseFloat(r.purchase_qty_needed) || 0) > 0);
+    document.getElementById('login').style.display = 'none';
+    document.getElementById('app').style.display = 'block';
+    render();
+  } catch (e) {
+    err.innerText = '⚠️ تعذر الاتصال بالسيرفر (' + e.message + ')';
+  }
+}
+
+function logout() {
+  SESSION_KEYS.forEach(k => sessionStorage.removeItem(k));
+  token = '';
+  rows = [];
+  document.getElementById('pass').value = '';
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('login').style.display = 'block';
 }
 
 async function load() {
   const body = document.getElementById('body');
   try {
-    const d = await fetchRows();
+    const d = await fetchRows(token);
     if (errMsg(d)) {
       body.innerHTML = `<tr><td colspan="11" style="padding:25px;color:#ef4444;">⚠️ ${esc(errMsg(d))}</td></tr>`;
       return;
     }
-    rows = Array.isArray(d) ? d.slice().reverse() : [];
+    rows = (Array.isArray(d) ? d.slice().reverse() : [])
+      .filter(r => (parseFloat(r.purchase_qty_needed) || 0) > 0);
     render();
   } catch (e) {
     body.innerHTML = `<tr><td colspan="11" style="padding:25px;color:#ef4444;">⚠️ تعذر الاتصال بالسيرفر (${esc(e.message)})</td></tr>`;
@@ -174,27 +212,26 @@ function fillFilters() {
 
 function render() {
   fillFilters();
-  const stFilter = document.getElementById('statusFilter').value;
   const cat = document.getElementById('catFilter').value;
   const day = document.getElementById('dayFilter').value;
 
+  // عرض جميع الحالات الخاصة بالقسم أو الجهة المختارة
   const list = rows.filter(r => {
     const rDay = r.day || parseRequester(r.requesterName).day;
-    const rStatus = normalizeStatus(r);
     const matchCat = (cat === 'الكل' || r.category === cat);
     const matchDay = (day === 'الكل' || rDay === day);
-    const matchStatus = (stFilter === 'ALL' || rStatus === stFilter);
-    return matchCat && matchDay && matchStatus;
+    return matchCat && matchDay;
   });
 
   const needCount = list.filter(r => normalizeStatus(r) === 'NEED_PURCHASE').length;
+  const doneCount = list.filter(r => normalizeStatus(r) === 'COMPLETED').length;
   const rejCount = list.filter(r => normalizeStatus(r) === 'REJECTED').length;
   document.getElementById('summary').textContent =
-    `الكل: ${list.length} طلب — المطلوب شراؤه: ${needCount} | المرفوض: ${rejCount}`;
+    `إجمالي البنود: ${list.length} — مطلوب شراؤه: ${needCount} | تم الشراء: ${doneCount} | مرفوض: ${rejCount}`;
 
   const body = document.getElementById('body');
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="11" style="padding:25px;color:#94a3b8;">لا توجد طلبات مطابقة للتصفية الحالية.</td></tr>';
+    body.innerHTML = '<tr><td colspan="11" style="padding:25px;color:#94a3b8;">لا توجد بنود شراء مطابقة للقسم أو الجهة المختارة.</td></tr>';
     return;
   }
 
@@ -202,28 +239,20 @@ function render() {
     const parsed = parseRequester(r.requesterName);
     const displayDay = r.day || parsed.day;
     const img = String(r.image || '').startsWith('http') ? `<a href="${esc(r.image)}" target="_blank">عرض 🖼️</a>` : '-';
-    const rawStatus = String(r.status || '').trim().toUpperCase();
     const st = normalizeStatus(r);
 
     const reqQty = r.requested_qty !== undefined ? r.requested_qty : r.purchase_qty_needed;
     const stockQty = r.fulfilled_from_stock !== undefined ? r.fulfilled_from_stock : 0;
     const qtyDetails = (r.requested_qty !== undefined)
-      ? `طلب: ${esc(reqQty)} | مخزن: ${esc(stockQty)}`
+      ? `إجمالي الطلب: ${esc(reqQty)} | من المخزن: ${esc(stockQty)}`
       : '-';
 
     let actionHtml = '-';
     if (st === 'NEED_PURCHASE') {
-      if (rawStatus === 'PENDING_APPROVAL') {
-        actionHtml = `<div class="actions-col">
-          <button class="pri" onclick="approveOrder(${r.row},this)">اعتماد ✅</button>
-          <button class="danger" onclick="rejectOrder(${r.row},this)">رفض ❌</button>
-        </div>`;
-      } else {
-        actionHtml = `<div class="actions-col">
-          <button class="ok" onclick="bought(${r.row},this)">تم الشراء ✅</button>
-          <button class="danger" onclick="rejectOrder(${r.row},this)">رفض ❌</button>
-        </div>`;
-      }
+      actionHtml = `<div class="actions-col">
+        <button class="ok" onclick="bought(${r.row},this)">تم الشراء ✅</button>
+        <button class="danger" onclick="rejectPurchase(${r.row},this)">رفض الشراء ❌</button>
+      </div>`;
     }
 
     return `<tr>
@@ -247,33 +276,31 @@ async function postAction(payload, btn) {
   try {
     const r = await (await fetch(ordersURL, {
       method: 'POST',
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, pass: token }),
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }
     })).json();
     if (errMsg(r)) alert('⚠️ ' + errMsg(r));
     await load();
   } catch (e) {
-    alert('⚠️ حدث خطأ أثناء تحديث حالة الطلب');
+    alert('⚠️ حدث خطأ أثناء تحديث حالة الشراء');
     if (btn) btn.disabled = false;
   }
 }
 
-function approveOrder(row, btn) {
-  if (!confirm('تأكيد اعتماد الطلب وصرف المتاح من المخزن؟')) return;
-  postAction({ action: 'approve', row }, btn);
-}
-
 function bought(row, btn) {
-  if (!confirm('تأكيد: تم شراء هذه الكمية؟ (ستُورَّد للمخزن وتُصرف مباشرة للطلب)')) return;
+  if (!confirm('تأكيد: تم شراء هذه الكمية وتوريدها؟')) return;
   postAction({ action: 'confirmAndAdd', row }, btn);
 }
 
-function rejectOrder(row, btn) {
-  if (!confirm('⚠️ هل أنت متأكد من رفض هذا الطلب؟')) return;
-  postAction({ action: 'reject', row }, btn);
+function rejectPurchase(row, btn) {
+  if (!confirm('⚠️ هل أنت متأكد من رفض شراء هذا البند؟ (لن يؤثر على الكمية المتوفرة بالمخزن)')) return;
+  postAction({ action: 'rejectPurchase', row }, btn);
 }
 
-window.addEventListener('DOMContentLoaded', load);
+window.addEventListener('DOMContentLoaded', () => {
+  const cachedPass = SESSION_KEYS.map(k => sessionStorage.getItem(k)).find(Boolean);
+  if (cachedPass) login(cachedPass);
+});
 </script>
 </body>
 </html>
